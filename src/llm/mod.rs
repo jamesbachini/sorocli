@@ -5,6 +5,7 @@ use crate::repo::context::ContextPack;
 use crate::state::config::{Config, ProviderKind};
 
 mod openai_compat;
+mod openai_responses;
 mod anthropic;
 
 #[derive(Debug, Clone)]
@@ -43,7 +44,17 @@ pub async fn stream_chat(cfg: &Config, req: LlmRequest, tx: mpsc::Sender<LlmEven
                 .openai_key
                 .clone()
                 .ok_or_else(|| anyhow!("OpenAI key not set. Use /model to configure."))?;
-            openai_compat::stream_chat(base, Some(key), model, system, user, req.max_tokens, req.temperature, tx).await
+            openai_responses::stream_responses(
+                base,
+                Some(key),
+                model,
+                system,
+                user,
+                req.max_tokens,
+                req.temperature,
+                tx,
+            )
+            .await
         }
         ProviderKind::OpenAICompat => {
             let base = cfg

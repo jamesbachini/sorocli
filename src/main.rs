@@ -41,19 +41,12 @@ async fn main() -> Result<()> {
 
     let usage = state::usage::load_usage().unwrap_or_default();
 
-    let mode = if args.new.is_some() {
-        state::Mode::New
-    } else if args.edit {
-        state::Mode::Edit
-    } else {
-        state::Mode::Edit
-    };
-
     let provider_label = format!("{:?}:{}", cfg.provider, cfg.model.clone().unwrap_or_default());
+
+    let pending_new = args.new.is_some() && !args.edit;
 
     let mut session = state::SessionState {
         repo_path: repo_path.clone(),
-        mode,
         yolo: cfg.yolo.unwrap_or(false),
         network: cfg.network.clone().unwrap_or_else(|| "testnet".to_string()),
         provider_label,
@@ -61,6 +54,7 @@ async fn main() -> Result<()> {
         pending_approval: None,
         last_tool_result: None,
         new_contract_name: args.new.clone(),
+        pending_new,
     };
 
     tui::run(&mut session, &mut cfg, usage).await?;

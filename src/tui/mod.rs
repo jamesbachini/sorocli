@@ -19,7 +19,7 @@ use crate::git;
 use crate::repo::detect_contracts;
 use crate::state::config::{save_config, Config, ProviderKind};
 use crate::state::usage::{save_usage, UsageStats, UsageStore};
-use crate::state::{Mode, PendingApproval, SessionState};
+use crate::state::{PendingApproval, SessionState};
 use crate::tools::{ToolEvent, ToolKind};
 
 pub mod events;
@@ -43,6 +43,8 @@ struct App<'a> {
     app_tx: mpsc::Sender<AppEvent>,
     request_start: Option<std::time::Instant>,
     input_mode: InputMode,
+    cursor_visible: bool,
+    cursor_last_toggle: std::time::Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,8 @@ pub async fn run(session: &mut SessionState, cfg: &mut Config, usage: UsageStore
         app_tx: tx.clone(),
         request_start: None,
         input_mode: InputMode::Normal,
+        cursor_visible: true,
+        cursor_last_toggle: std::time::Instant::now(),
     };
 
     app.refresh_repo_summary();
@@ -137,7 +141,9 @@ pub async fn run(session: &mut SessionState, cfg: &mut Config, usage: UsageStore
             Some(app_event) = rx.recv() => {
                 handle_app_event(&mut app, app_event).await?;
             }
-            _ = tick.tick() => {}
+            _ = tick.tick() => {
+                app.tick_cursor();
+            }
         }
     }
 
@@ -152,19 +158,23 @@ async fn handle_key_event(app: &mut App<'_>, key: KeyEvent) -> Result<bool> {
     if handle_input_mode_key(app, key).await? {
         return Ok(false);
     }
+    let mut input_changed = false;
     match (key.code, key.modifiers) {
         (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
             return Ok(true);
         }
         (KeyCode::Char(ch), _) => {
             app.input.push(ch);
+            input_changed = true;
         }
         (KeyCode::Backspace, _) => {
             app.input.pop();
+            input_changed = true;
         }
         (KeyCode::Enter, _) => {
             let input = app.input.trim().to_string();
             app.input.clear();
+            input_changed = true;
             if input.is_empty() {
                 return Ok(false);
             }
@@ -177,6 +187,9 @@ async fn handle_key_event(app: &mut App<'_>, key: KeyEvent) -> Result<bool> {
             }
         }
         _ => {}
+    }
+    if input_changed {
+        app.reset_cursor_blink();
     }
     Ok(false)
 }
@@ -197,12 +210,18 @@ async fn handle_command(app: &mut App<'_>, cmd: SlashCommand) -> Result<bool> {
             )?;
             app.push_status("AGENTS.md ensured.".to_string());
         }
-        SlashCommand::Mode(mode, name) => {
-            app.session.mode = mode.clone();
-            if let Some(name) = name {
-                app.session.new_contract_name = Some(name);
-            }
-            app.push_status(format!("Mode set to {:?}", mode));
+        SlashCommand::New(name) => {
+            app.session.pending_new = true;
+            app.session.new_contract_name = name;
+            let label = app
+                .session
+                .new_contract_name
+                .clone()
+                .unwrap_or_else(|| "contract".to_string());
+            app.push_status(format!(
+                "New contract flow armed for '{}'. Describe requirements in your next message.",
+                label
+            ));
         }
         SlashCommand::Model(args) => {
             if args.provider.is_none() && args.model.is_none() && args.key.is_none() && args.base_url.is_none() {
@@ -278,6 +297,28 @@ async fn handle_command(app: &mut App<'_>, cmd: SlashCommand) -> Result<bool> {
         SlashCommand::Security => {
             run_security(app).await?;
         }
+        SlashCommand::Test => {
+            run_tool_command_checked(
+                app,
+                vec!["cargo".to_string(), "test".to_string()],
+                ToolKind::CargoTest,
+                "cargo test",
+            )
+            .await?;
+        }
+        SlashCommand::Build => {
+            run_tool_command_checked(
+                app,
+                vec![
+                    "stellar".to_string(),
+                    "contract".to_string(),
+                    "build".to_string(),
+                ],
+                ToolKind::StellarBuild,
+                "stellar contract build",
+            )
+            .await?;
+        }
     }
     Ok(false)
 }
@@ -303,13 +344,22 @@ async fn handle_prompt(app: &mut App<'_>, prompt: String) -> Result<()> {
     let tx = app.app_tx.clone();
     let yolo = app.session.yolo;
     let provider_label = app.session.provider_label.clone();
-    let mode = app.session.mode.clone();
-    let contract_name = app.session.new_contract_name.clone().unwrap_or_else(|| "contract".to_string());
+    let pending_new = app.session.pending_new;
+    let contract_name = if pending_new {
+        app.session.pending_new = false;
+        app.session
+            .new_contract_name
+            .take()
+            .unwrap_or_else(|| "contract".to_string())
+    } else {
+        String::new()
+    };
 
     tokio::spawn(async move {
-        let pending = match mode {
-            Mode::New => new_flow::run_new_flow(&repo, &contract_name, prompt, &cfg, tx.clone(), yolo, &provider_label).await,
-            Mode::Edit => edit_flow::run_edit_flow(&repo, prompt, &cfg, tx.clone(), yolo, &provider_label).await,
+        let pending = if pending_new {
+            new_flow::run_new_flow(&repo, &contract_name, prompt, &cfg, tx.clone(), yolo, &provider_label).await
+        } else {
+            edit_flow::run_edit_flow(&repo, prompt, &cfg, tx.clone(), yolo, &provider_label).await
         };
         match pending {
             Ok(Some(approval)) => {
@@ -430,12 +480,25 @@ fn draw_ui(f: &mut ratatui::Frame, app: &App<'_>) {
         .wrap(Wrap { trim: true });
     f.render_widget(chat, layout[1]);
 
-    let input = Paragraph::new(app.input.as_str())
+    let input_style = Style::default().fg(Color::White).bg(Color::DarkGray);
+    let cursor_span = if app.input_active() && app.cursor_visible {
+        Span::styled("|", input_style)
+    } else {
+        Span::styled(" ", input_style)
+    };
+    let input_line = Line::from(vec![
+        Span::styled("> ", input_style),
+        Span::styled(app.input.as_str(), input_style),
+        cursor_span,
+    ]);
+    let input = Paragraph::new(Text::from(input_line))
+        .style(input_style)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(app.input_title())
-                .border_style(Style::default().fg(Color::DarkGray)),
+                .border_style(Style::default().fg(Color::DarkGray))
+                .style(Style::default().bg(Color::DarkGray)),
         );
     f.render_widget(input, layout[2]);
 
@@ -692,6 +755,7 @@ async fn handle_input_mode_key(app: &mut App<'_>, key: KeyEvent) -> Result<bool>
     let mut status_msg: Option<String> = None;
     let mut menu_choice: Option<ModelOption> = None;
     let mut handled = false;
+    let mut input_changed = false;
 
     match &mut app.input_mode {
         InputMode::Normal => {}
@@ -722,10 +786,12 @@ async fn handle_input_mode_key(app: &mut App<'_>, key: KeyEvent) -> Result<bool>
                 KeyCode::Esc => {
                     app.input_mode = InputMode::Normal;
                     app.input.clear();
+                    input_changed = true;
                 }
                 KeyCode::Enter => {
                     let value = app.input.trim().to_string();
                     app.input.clear();
+                    input_changed = true;
                     match step {
                         ModelAddStep::Provider => {
                             if let Some(provider) = parse_provider(&value) {
@@ -769,9 +835,11 @@ async fn handle_input_mode_key(app: &mut App<'_>, key: KeyEvent) -> Result<bool>
                 }
                 KeyCode::Backspace => {
                     app.input.pop();
+                    input_changed = true;
                 }
                 KeyCode::Char(ch) => {
                     app.input.push(ch);
+                    input_changed = true;
                 }
                 _ => {}
             }
@@ -787,6 +855,9 @@ async fn handle_input_mode_key(app: &mut App<'_>, key: KeyEvent) -> Result<bool>
     if let Some(draft) = apply_draft {
         apply_model_draft(app, draft)?;
     }
+    if input_changed {
+        app.reset_cursor_blink();
+    }
     Ok(handled)
 }
 
@@ -797,6 +868,7 @@ async fn handle_model_choice(app: &mut App<'_>, choice: ModelOption) -> Result<(
                 step: ModelAddStep::Provider,
                 draft: ModelDraft::default(),
             };
+            app.reset_cursor_blink();
         }
         ModelOptionKind::Preset => {
             let mut draft = ModelDraft::default();
@@ -808,11 +880,13 @@ async fn handle_model_choice(app: &mut App<'_>, choice: ModelOption) -> Result<(
                     step: ModelAddStep::Key,
                     draft,
                 };
+                app.reset_cursor_blink();
             } else if needs_base_url(draft.provider.as_ref()) && draft.base_url.is_none() {
                 app.input_mode = InputMode::ModelAdd {
                     step: ModelAddStep::BaseUrl,
                     draft,
                 };
+                app.reset_cursor_blink();
             } else {
                 apply_model_draft(app, draft)?;
             }
@@ -893,6 +967,28 @@ fn missing_key(app: &App<'_>, provider: Option<&ProviderKind>) -> bool {
 }
 
 impl<'a> App<'a> {
+    fn input_active(&self) -> bool {
+        matches!(self.input_mode, InputMode::Normal | InputMode::ModelAdd { .. })
+    }
+
+    fn reset_cursor_blink(&mut self) {
+        self.cursor_visible = true;
+        self.cursor_last_toggle = std::time::Instant::now();
+    }
+
+    fn tick_cursor(&mut self) {
+        if !self.input_active() {
+            self.cursor_visible = false;
+            self.cursor_last_toggle = std::time::Instant::now();
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now.duration_since(self.cursor_last_toggle) >= Duration::from_millis(600) {
+            self.cursor_visible = !self.cursor_visible;
+            self.cursor_last_toggle = now;
+        }
+    }
+
     fn push_status(&mut self, msg: String) {
         self.messages.push(ChatMessage {
             role: "system".to_string(),
@@ -951,9 +1047,11 @@ fn help_text() -> String {
         "Commands:",
         "/help                     Show this help menu",
         "/init                     Create AGENTS.md if missing",
-        "/mode new|edit [name]      Set workflow mode (optionally name a contract)",
+        "/new [name]                Start new contract flow (next message = requirements)",
         "/model                    Open model picker",
         "/model provider=<..> model=<..> key=<..> base_url=<..>  Set model/provider/keys",
+        "/test                     Run cargo test",
+        "/build                    Run stellar contract build",
         "/status                   Show session and usage stats",
         "/undo                     Undo last apply (if available)",
         "/diff                     Show pending changes",
@@ -961,7 +1059,7 @@ fn help_text() -> String {
         "/yolo on|off               Toggle auto-approve for risky actions",
         "/deploy <net>              Deploy to network (testnet/mainnet)",
         "/network [net]             Show or set network",
-        "/security                 Show security guidance",
+        "/security                 Run security review",
         "/quit                     Exit the app",
     ]
     .join("\n")
@@ -1046,6 +1144,34 @@ async fn run_tool_command(app: &mut App<'_>, cmd: Vec<String>, kind: ToolKind) -
         }
     });
     crate::tools::run_command(&cmd, &app.session.repo_path, kind, tool_tx).await?;
+    Ok(())
+}
+
+async fn run_tool_command_checked(
+    app: &mut App<'_>,
+    cmd: Vec<String>,
+    kind: ToolKind,
+    label: &str,
+) -> Result<()> {
+    let (tool_tx, mut tool_rx) = mpsc::channel::<ToolEvent>(64);
+    let tx = app.app_tx.clone();
+    tokio::spawn(async move {
+        while let Some(event) = tool_rx.recv().await {
+            let _ = tx.send(AppEvent::Tool(event)).await;
+        }
+    });
+    let result = crate::tools::run_command(&cmd, &app.session.repo_path, kind, tool_tx).await?;
+    if result.status != 0 {
+        let _ = app
+            .app_tx
+            .send(AppEvent::Error(format!("{} failed", label)))
+            .await;
+    } else {
+        let _ = app
+            .app_tx
+            .send(AppEvent::Status(format!("{} complete", label)))
+            .await;
+    }
     Ok(())
 }
 

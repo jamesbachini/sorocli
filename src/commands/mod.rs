@@ -1,10 +1,8 @@
-use crate::state::Mode;
-
 #[derive(Debug, Clone)]
 pub enum SlashCommand {
     Help,
     Init,
-    Mode(Mode, Option<String>),
+    New(Option<String>),
     Model(ModelArgs),
     Status,
     Undo,
@@ -15,6 +13,8 @@ pub enum SlashCommand {
     Network(Option<String>),
     Quit,
     Security,
+    Test,
+    Build,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,15 +34,7 @@ pub fn parse_command(input: &str) -> Option<SlashCommand> {
     match cmd {
         "help" => Some(SlashCommand::Help),
         "init" => Some(SlashCommand::Init),
-        "mode" => {
-            let mode = parts.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
-            let name = parts.get(2).map(|s| s.to_string());
-            match mode.as_str() {
-                "new" => Some(SlashCommand::Mode(Mode::New, name)),
-                "edit" => Some(SlashCommand::Mode(Mode::Edit, name)),
-                _ => None,
-            }
-        }
+        "new" => Some(SlashCommand::New(parts.get(1).map(|s| s.to_string()))),
         "model" => Some(SlashCommand::Model(parse_model_args(&parts[1..]))),
         "status" => Some(SlashCommand::Status),
         "undo" => Some(SlashCommand::Undo),
@@ -56,6 +48,8 @@ pub fn parse_command(input: &str) -> Option<SlashCommand> {
         "network" => Some(SlashCommand::Network(parts.get(1).map(|s| s.to_string()))),
         "quit" => Some(SlashCommand::Quit),
         "security" => Some(SlashCommand::Security),
+        "test" => Some(SlashCommand::Test),
+        "build" => Some(SlashCommand::Build),
         _ => None,
     }
 }

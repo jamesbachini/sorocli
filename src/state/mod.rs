@@ -5,12 +5,6 @@ use crate::repo::RepoSummary;
 use crate::tools::ToolResult;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    New,
-    Edit,
-}
-
 #[derive(Debug, Clone)]
 pub struct PendingApproval {
     pub description: String,
@@ -21,7 +15,6 @@ pub struct PendingApproval {
 #[derive(Debug, Clone)]
 pub struct SessionState {
     pub repo_path: PathBuf,
-    pub mode: Mode,
     pub yolo: bool,
     pub network: String,
     pub provider_label: String,
@@ -29,4 +22,5 @@ pub struct SessionState {
     pub pending_approval: Option<PendingApproval>,
     pub last_tool_result: Option<ToolResult>,
     pub new_contract_name: Option<String>,
+    pub pending_new: bool,
 }

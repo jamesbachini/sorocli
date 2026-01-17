@@ -75,6 +75,15 @@ pub async fn run_edit_flow(
     let parsed: EditFlowOutput = serde_json::from_str(&output)
         .map_err(|e| anyhow!("Failed to parse LLM JSON: {e}"))?;
 
+    if parsed.diff.trim().is_empty() {
+        let _ = tx
+            .send(AppEvent::Status(
+                "No changes produced; skipping apply/build steps.".to_string(),
+            ))
+            .await;
+        return Ok(None);
+    }
+
     apply_diff(repo, &parsed.diff, tx.clone()).await?;
 
     let tools_result = run_tools(repo, tx.clone()).await;
