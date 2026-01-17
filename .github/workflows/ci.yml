@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo build --release
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            use_cross: false
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            use_cross: true
+          - os: macos-13
+            target: x86_64-apple-darwin
+            use_cross: false
+          - os: macos-14
+            target: aarch64-apple-darwin
+            use_cross: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross
+        if: matrix.use_cross
+        run: cargo install cross
+      - name: Build
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+      - name: Package
+        run: |
+          BIN=target/${{ matrix.target }}/release/sorocli
+          tar -czf sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release sorocli
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256
+          else
+            shasum -a 256 sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz > sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+            sorocli-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256
