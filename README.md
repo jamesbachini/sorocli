@@ -1,16 +1,7 @@
-# Hello World Soroban Contract
+# SoroCli
 
-This is a minimal Soroban smart contract that provides a single read function returning `"hello world"`.
+Rust TUI for building and editing Soroban smart contracts with streaming LLM output, repo-aware context, and `stellar-cli` integration.
 
-## Build
-```bash
-cargo build
-```
 
-## Test
-```bash
-cargo test
-```
+Not production ready, work in progress.
 
-## Contract Interface
-- `hello(env: Env) -> String`
